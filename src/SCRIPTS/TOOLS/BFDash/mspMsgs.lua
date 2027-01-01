@@ -5,6 +5,11 @@ M.CMD = {
     API_VERSION = 1,
     FC_VARIANT = 2,
     FC_VERSION = 3,
+    NAME = 10,
+    ATTITUDE = 108,
+    VTXTABLE_BAND = 137,
+    VTXTABLE_POWERLEVEL = 138,
+    STATUS_EX = 150,
     VTX_CONFIG = 88,
     SET_VTX_CONFIG = 89,
     FILTER_CONFIG = 92,
@@ -170,6 +175,17 @@ function M.decodeFcVersion(payload)
     return string.byte(payload, 1), string.byte(payload, 2), string.byte(payload, 3)
 end
 
+-- Roll and pitch arrive in tenths of a degree, heading in whole degrees, each
+-- a little-endian 16-bit value that may be negative.
+function M.decodeAttitude(payload)
+    local function int16(at)
+        local v = string.byte(payload, at) + string.byte(payload, at + 1) * 256
+        if v >= 32768 then v = v - 65536 end
+        return v
+    end
+    return int16(1) / 10, int16(3) / 10, int16(5)
+end
+
 local RATEPROFILE_MASK = 0x80
 
 -- EdgeTX embeds Lua 5.2, which has no native bitwise operators (added in
@@ -191,7 +207,28 @@ function M.decodeVtxConfig(payload)
         channel = string.byte(payload, 3),
         power = string.byte(payload, 4),
         pitmode = string.byte(payload, 5),
+        freq = (string.byte(payload, 6) or 0) + (string.byte(payload, 7) or 0) * 256,
     }
+end
+
+-- VTX table replies, verified against Betaflight 4.5.1, 2026.6.1 and 2026.12.2
+-- msp.c. Band: index, name length, name, letter, is-factory, channel count,
+-- then a u16 frequency per channel.
+function M.decodeVtxTableBand(payload)
+    local at = 3 + string.byte(payload, 2)
+    local band = { letter = string.sub(payload, at, at), freqs = {} }
+    for c = 1, string.byte(payload, at + 2) do
+        local o = at + 3 + (c - 1) * 2
+        band.freqs[c] = string.byte(payload, o) + string.byte(payload, o + 1) * 256
+    end
+    return band
+end
+
+-- Power level: index, u16 value, label length, label. The label is what the
+-- pilot knows the level by.
+function M.decodeVtxTablePower(payload)
+    local label = string.sub(payload, 5, 4 + string.byte(payload, 4))
+    return (string.gsub(label, "[%z ]", ""))
 end
 
 -- SET payload layout verified against Betaflight 4.5.5 (case MSP_SET_VTX_CONFIG).
@@ -203,6 +240,13 @@ end
 -- legacy field interpreted as band/channel (not as a raw frequency).
 function M.encodeVtxConfigSet(current)
     local legacy = (current.band - 1) * 8 + (current.channel - 1)
+    local freq = 0 -- 0 = derive from band/channel
+    if current.band == 0 then
+        -- No band: the frequency is the setting. With none at all, send a value
+        -- above any frequency, which Betaflight leaves unapplied.
+        freq = current.freq or 0
+        legacy = freq > 0 and freq or 65535
+    end
     local out = {}
     out[#out + 1] = string.char(legacy % 256, math.floor(legacy / 256))
     out[#out + 1] = string.char(current.power)
@@ -210,7 +254,7 @@ function M.encodeVtxConfigSet(current)
     out[#out + 1] = string.char(current.lowPowerDisarm)
     out[#out + 1] = string.char(current.pitModeFreq % 256, math.floor(current.pitModeFreq / 256))
     out[#out + 1] = string.char(current.band, current.channel)
-    out[#out + 1] = string.char(0, 0) -- standalone freq: 0 = derive from band/channel
+    out[#out + 1] = string.char(freq % 256, math.floor(freq / 256))
     return table.concat(out)
 end
 

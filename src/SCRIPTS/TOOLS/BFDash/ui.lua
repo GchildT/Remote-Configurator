@@ -2,11 +2,41 @@
 -- tappable" interaction model and PID-slider-style graphical sliders.
 local M = {}
 
+-- The home screen's look, shared by every page: dark cards with an accent bar.
+M.PANEL = lcd.RGB(26, 32, 44)
+M.LIT = lcd.RGB(46, 60, 88) -- the selected row
+M.ACCENT = lcd.RGB(40, 170, 220)
+M.TEXT = lcd.RGB(255, 255, 255)
+M.DIM = lcd.RGB(160, 170, 185)
+M.FOCUS = lcd.RGB(255, 210, 0)
+
+local TEXT_H = 18
+
+-- Where text sits to be centred in a row of height h.
+function M.textY(y, h)
+    return y + math.floor((h - TEXT_H) / 2)
+end
+
+function M.card(x, y, w, h, focused)
+    lcd.drawFilledRectangle(x, y, w, h, focused and M.LIT or M.PANEL)
+    lcd.drawFilledRectangle(x, y, 4, h, focused and M.FOCUS or M.ACCENT)
+end
+
+-- A card with its label on the left and, if given, its value on the right.
+function M.row(x, y, w, h, label, value, focused)
+    M.card(x, y, w, h, focused)
+    local textY = M.textY(y, h)
+    lcd.drawText(x + 10, textY, label, focused and M.FOCUS or M.DIM)
+    if value then
+        lcd.drawText(x + w - 8, textY, value, (focused and M.FOCUS or M.TEXT) + (RIGHT or 0))
+    end
+end
+
 -- Whole-row tap target: spans [xMin, xMax) horizontally and [y, y+h)
 -- vertically. Used so tapping anywhere on a row's label or value
 -- focuses/activates it -- not just the narrow value text itself.
 function M.rowTapped(touchState, xMin, xMax, y, h)
-    if not touchState then
+    if not touchState or touchState.drag then
         return false
     end
     local tx, ty = touchState.x, touchState.y

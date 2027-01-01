@@ -2,7 +2,8 @@
 
 ## Screenshots
 
-Captured on a Jumper T15 (480x272 color touchscreen).
+Captured on a Jumper T15. These show the earlier tab-bar layout; the script now
+opens on a home screen with one tile per page (see below).
 
 | Launch from the Tools menu | PIDs |
 |---|---|
@@ -27,7 +28,7 @@ connection to Betaflight Configurator.
 
 Originally built for and verified on a Jumper T15 (EdgeTX 2.9+, 480x272
 color touchscreen). The layout uses no hardcoded screen-size numbers and
-sizes its chrome (footer, tab bar, arm-lock banner) from the radio's actual
+sizes its layout (tiles, rows, status line) from the radio's actual
 `LCD_W`/`LCD_H`, so it also works on other EdgeTX color-screen radios of
 480px width and 272px height or larger -- including RadioMaster's 480x320+
 color radios -- confirmed compatible on real hardware. A touchscreen is used
@@ -48,7 +49,21 @@ for now.
 - A touchscreen, to edit values (the script runs and displays data without
   one, but editing is touch-only for now)
 
-## Pages / Tabs
+## Home screen
+
+BFDash opens on a home screen with six tiles -- **PIDs, Rates, Filters, VTX,
+Motor, Profiles** -- beside a status panel showing the craft name, Betaflight
+version, active PID and rate profiles and armed state. Battery voltage and link
+quality are along the top when the radio has those sensors.
+
+The panel has a 3D wireframe quad that follows the real drone's roll, pitch and
+heading (`MSP_ATTITUDE`). It starts out pointing away from you; tap it to reset
+that direction. It only updates while disarmed and on the home screen.
+
+Every other screen has a back button, with **Undo** and **Save** at the top.
+Going back with unsaved edits asks "Leave without saving?".
+
+## Pages
 
 - **PIDs** -- the 8 "PID Tuning Sliders" (Damping, Tracking, Stick Response,
   Dynamic Damping, Drift/Wobble, Pitch Damping, Pitch Tracking, Master
@@ -61,7 +76,7 @@ for now.
   same per-type display scaling Configurator uses.
 - **Curves** -- a continuation of Rates: both tabs edit the SAME underlying
   `MSP_RC_TUNING` buffer through one shared backing module
-  (`pages/ratesShared.lua`), the same architecture as the two Filters tabs,
+  (`pages/ratesShared.lua`), the same architecture as the two Filters sub-tabs,
   so an edit on one and an edit on the other can never clobber each other on
   save. A live Roll/Pitch/Yaw rate-curve
   graph, plotting stick position against output deg/s exactly the way
@@ -76,13 +91,13 @@ for now.
   betaflight-configurator's MSPHelper.js) -- on an older FC that field
   reads "N/A" and is skipped on save, since the byte simply isn't in that
   FC's response at all.
-- **Filt-G -- "Global Filters"** -- the profile-INDEPENDENT half of
+- **Filters > Gyro (global filters)** -- the profile-INDEPENDENT half of
   Betaflight's Filter Settings screen (`gyroConfig()` is one global struct
   shared by all 4 PID profiles). Order matches Configurator's own screen:
   Gyro Filter Multiplier (a graphical slider, styled like the PIDs page's
   sliders), Gyro Lowpass 1 & 2 (with filter type), Gyro Notch Filters 1 & 2,
   Gyro RPM Filter, and Dynamic Notch Filter.
-- **Filt-P -- "Profile Filters"** -- the profile-DEPENDENT half (these
+- **Filters > D Term (profile filters)** -- the profile-DEPENDENT half (these
   fields live in the currently-active PID profile slot). Order: D Term
   Filter Multiplier (graphical slider), D Term Lowpass 1 (with a
   STATIC/DYNAMIC mode row -- there's no separate "mode" byte in the
@@ -107,7 +122,11 @@ for now.
   and one shared load/save cycle -- so an edit on one tab and an edit on the
   other can never clobber each other on save, and switching tabs never
   triggers a redundant reload.
-- **VTX** -- Band, Channel, Power.
+- **VTX** -- every band and channel as a grid of frequencies, with power levels
+  and pit mode underneath. Bands, frequencies and power names are read from the
+  flight controller's VTX table. With no table, the standard A/B/E/F/R bands are
+  shown, picking one sends the plain frequency, and power levels aren't offered
+  (check which frequencies are legal where you fly).
 - **Motor** -- Throttle Boost, Motor Output Limit, Dynamic Idle Value, Dynamic
   Damping Gain, Dynamic Damping Advance (D Max), Vbat
   Sag Compensation %, Thrust Linearization % -- all plain fields, 0 = off for
@@ -119,11 +138,10 @@ Betaflight tracks the active **PID profile** and the active **rate profile**
 as two entirely separate sets of 4 slots each (`PID_PROFILE_COUNT` and
 `CONTROL_RATE_PROFILE_COUNT` are both 4, confirmed against firmware source)
 -- each is its own `MSP_SELECT_SETTING` call, and switching one does not
-switch the other. The profile strip below the tab bar reflects that: a
-"PID: 1 2 3 4" selector is always visible (PIDs, both Filters tabs, and
-Motor all read/write the currently-active **PID** profile), while
-"Rate: 1 2 3 4" only appears while the Rates or Curves tab is active, since
-those are the only tabs it affects. VTX is global and isn't tied to either.
+switch the other. Both are read from the flight controller on connecting
+(`MSP_STATUS_EX`) and switched from the **Profiles** screen. PIDs, Filters and
+Motor use the PID profile, Rates and Curves use the rate profile, and VTX is
+global.
 
 Tapping a profile number opens a confirmation overlay before anything happens
 ("Switch to PID profile 2 now? This takes effect on the flight controller
@@ -134,26 +152,22 @@ bench shouldn't be able to switch the live profile as the side effect of one
 tap. Once confirmed, the switch lives in the FC's RAM until you press
 **Save** -- an `EEPROM_WRITE` is what makes it survive a power cycle, the same
 as it works in Betaflight Configurator. Until you save, the just-switched
-profile's box shows orange instead of blue and the footer reads "Profile
+profile's box shows orange instead of blue and the status line reads "Profile
 switched -- Save to keep" (if you never save, the FC just reverts to
 whichever profile was last actually persisted, next time it powers up).
 
 ## Editing
 
 - Tap a row (label or value -- the whole row is one tap target) to focus it,
-  then turn the radio's jog dial to adjust; tap again to confirm/unfocus. A
-  reminder of this ("Tap a row, turn the dial to edit") shows in the footer
-  itself whenever there's nothing more important to report there.
+  then turn the radio's jog dial to adjust; tap again to unfocus. On the VTX
+  screen, tap a channel or power level directly.
 - Nothing is written to the flight controller until you press **Save** --
-  editing only stages the change locally. Tapping **Save** opens a
-  confirmation overlay first (its wording adapts to whether there are field
-  edits, a pending profile switch, or both pending); only tapping **Save**
-  again there actually writes every dirty page's changes, persists the active
-  PID/rate profile selection (see above), and commits all of it to EEPROM in
-  one flow. A green "Saved!" confirmation then shows in the footer for a
-  couple seconds. **Cancel**, on either the footer or the confirmation
-  overlay, backs out without writing anything (the footer's Cancel discards
-  unsaved field edits; it does not revert an already-switched profile back).
+  editing only stages the change locally. **Save** opens a confirmation first;
+  confirming writes every changed page, persists the active PID/rate profile
+  and commits it all to EEPROM in one flow. **Undo** discards unsaved edits (it
+  does not revert an already-switched profile).
+- One tap acts once: EdgeTX reports finger down, finger up (at position 0,0)
+  and "tap" separately, and only finger down is used.
 - Editing is blocked outright while the flight controller reports ARMED, and
   arming while either confirmation overlay is open drops it back to idle
   automatically (neither overlay has sent anything to the FC yet at that
@@ -167,13 +181,11 @@ whichever profile was last actually persisted, next time it powers up).
   (locked), never the other way around -- including the one genuinely
   ambiguous case, the fixed "!FS!" failsafe-mode text, which Betaflight
   sends with no arm/disarm suffix at all.
-- If the flight controller's telemetry goes stale for more than ~1.5s while
-  connected (unplugged, swapped for a different craft, powered off), the
-  whole app resets itself back to its just-launched state -- cached
-  settings, dirty edits, and any in-flight save/profile-switch are all
-  dropped -- and it automatically retries the connection handshake. A
-  different flight controller can be plugged in without restarting the
-  script.
+- If the flight controller goes quiet for about 4s or more while connected
+  (unplugged, swapped for a different craft, powered off) -- no flight-mode
+  telemetry and no MSP replies -- the app resets itself to its just-launched
+  state, drops cached settings, edits and in-flight operations, and retries the
+  connection. The home screen then says the link dropped.
 
 ## Testing status
 
@@ -196,13 +208,17 @@ working as expected (the Hover Point message is the one exception: it only
 shows on firmware older than MSP API 1.47, and no such flight controller was
 available to exercise it).
 
+The home-screen redesign, live drone, VTX grid and touch fix were bench-tested
+on a 480x320 radio against Betaflight 2026.12.2 and confirmed by a project
+maintainer.
+
 The tool is now being shared with a wider group of pilots for further
 feedback -- if you hit something odd, please open an issue with what
 radio/firmware you're on and what you saw.
 
 ## Known limitations
 
-- Both Filters(G)/Filters(P) tabs always show every field (no collapsing),
+- Both Filters sub-tabs always show every field (no collapsing),
   since D-Term Lowpass 1's STATIC/DYNAMIC row is the one case where a
   field's meaning genuinely depends on another field's value; everything
   else is just a plain row.

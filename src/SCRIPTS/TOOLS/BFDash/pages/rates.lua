@@ -1,3 +1,4 @@
+local ui = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/ui.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/ui.lua")
 -- Explicit RGB colors rather than named constants -- see main.lua's note.
 local COLOR_WHITE = lcd.RGB(255, 255, 255)
 local COLOR_YELLOW = lcd.RGB(255, 210, 0)
@@ -98,12 +99,17 @@ local CONTENT_TOP = 86
 local TYPE_Y = CONTENT_TOP
 local TYPE_H = 18
 local TYPE_X, TYPE_W = 150, 100
-local HEADER_Y = 112
+-- Rows stretch to fill the screen (480x320 and 480x272), above the status line.
+local K = (LCD_H - 114) / 144
+local HEADER_Y = CONTENT_TOP + math.floor(26 * K)
 local AXIS_LABEL_X = 10
 local COLUMN_X = { 100, 230, 360 }
 local COLUMN_W = 110
-local ROW_Y = { 138, 170, 202 }
-local ROW_H = 26
+local ROW_H = math.floor(26 * K)
+local ROW_Y = {}
+for i = 1, 3 do
+    ROW_Y[i] = CONTENT_TOP + math.floor((52 + (i - 1) * 32) * K)
+end
 
 local focusedCell = nil -- index into CELLS of the currently jog-dial-editable field, or nil
 
@@ -126,7 +132,7 @@ function M.event(event, touchState, state, session, nowMs, armed)
         return
     end
 
-    lcd.drawText(10, TYPE_Y, "Rate type: " .. (RATE_TYPE_NAMES[values.ratesType] or "?"), COLOR_WHITE)
+    ui.row(4, TYPE_Y - 2, TYPE_X + TYPE_W - 4, TYPE_H + 4, "Rate type", RATE_TYPE_NAMES[values.ratesType] or "?")
 
     if not armed and touchState then
         local tx, ty = touchState.x, touchState.y
@@ -147,10 +153,11 @@ function M.event(event, touchState, state, session, nowMs, armed)
     end
 
     for c, col in ipairs(COLUMNS) do
-        lcd.drawText(COLUMN_X[c], HEADER_Y, col.header, COLOR_GREY)
+        lcd.drawText(COLUMN_X[c], HEADER_Y, col.header, ui.DIM)
     end
     for r, axisName in ipairs(AXES) do
-        lcd.drawText(AXIS_LABEL_X, ROW_Y[r], axisName, COLOR_WHITE)
+        ui.card(4, ROW_Y[r] - 6, LCD_W - 8, ROW_H - 2)
+        lcd.drawText(AXIS_LABEL_X + 4, ui.textY(ROW_Y[r] - 6, ROW_H - 2), axisName, ui.TEXT)
     end
 
     for i, cell in ipairs(CELLS) do
@@ -158,7 +165,10 @@ function M.event(event, touchState, state, session, nowMs, armed)
         local y = ROW_Y[cell.row]
         local isFocused = (focusedCell == i)
         local text = cell.format(values[cell.key], values.ratesType)
-        lcd.drawText(x, y, text, isFocused and COLOR_YELLOW or COLOR_WHITE)
+        if isFocused then
+            lcd.drawFilledRectangle(x - 6, y - 6, COLUMN_W - 8, ROW_H - 2, ui.LIT)
+        end
+        lcd.drawText(x, ui.textY(y - 6, ROW_H - 2), text, isFocused and COLOR_YELLOW or COLOR_WHITE)
 
         if not armed and touchState then
             local tx, ty = touchState.x, touchState.y

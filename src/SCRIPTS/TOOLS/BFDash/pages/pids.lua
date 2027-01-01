@@ -1,3 +1,4 @@
+local ui = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/ui.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/ui.lua")
 local mspMsgs = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/mspMsgs.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/mspMsgs.lua")
 local mspBuffer = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/transport/mspBuffer.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/transport/mspBuffer.lua")
 
@@ -45,19 +46,20 @@ local SLIDER_MIN, SLIDER_MAX = 0, 250
 -- screen). ROW_TOP leaves a blank gap below the profile row (which ends at
 -- y=64) for visual breathing room. 8 slider rows * 18px = 144px, so rows
 -- span y=86..230.
-local ROW_HEIGHT = 18
+-- Rows stretch to fill the screen (480x320 and 480x272), above the status line.
+local K = (LCD_H - 114) / 144
+local ROW_HEIGHT = math.floor(18 * K)
 local ROW_TOP = 86
-local SLIDER_H = 16
-local LABEL_X = 2
-local SLIDER_X, SLIDER_W = 74, 90
-local VALUE_X = 168
+local LABEL_X = 4
+local SLIDER_X, SLIDER_W = 108, 68
+local VALUE_X = 182
 
-local PREVIEW_X = 208
+local PREVIEW_X = 222
 local PREVIEW_AXIS_X = PREVIEW_X
-local PREVIEW_COL_X = { PREVIEW_X + 22, PREVIEW_X + 70, PREVIEW_X + 118, PREVIEW_X + 166, PREVIEW_X + 214 }
+local PREVIEW_COL_X = { PREVIEW_X + 22, PREVIEW_X + 68, PREVIEW_X + 114, PREVIEW_X + 160, PREVIEW_X + 206 }
 local PREVIEW_COL_HEADERS = { "P", "I", "D", "Dm", "FF" }
 local PREVIEW_HEADER_Y = ROW_TOP
-local PREVIEW_ROW_Y = { ROW_TOP + 22, ROW_TOP + 44, ROW_TOP + 66 }
+local PREVIEW_ROW_Y = { ROW_TOP + ROW_HEIGHT, ROW_TOP + 2 * ROW_HEIGHT, ROW_TOP + 3 * ROW_HEIGHT }
 local PREVIEW_AXIS_LABELS = { "R", "P", "Y" }
 local PREVIEW_AXIS_KEYS = { "roll", "pitch", "yaw" }
 
@@ -81,6 +83,11 @@ function M.create()
     focusedIndex = nil
     previewValues = nil
     previewPhase = "idle"
+    previewDirty = true
+end
+
+-- For when staged values change behind this page's back (Undo).
+function M.refreshPreview()
     previewDirty = true
 end
 
@@ -112,7 +119,11 @@ M.beginSave = beginSave
 local function pumpPreview(session, state, nowMs)
     if previewPhase == "pending" then
         local status = session:poll(nowMs)
-        if status == "done" then
+        if status == "idle" then
+            -- Leaving the screen dropped our request; ask again.
+            previewPhase = "idle"
+            previewDirty = true
+        elseif status == "done" then
             local cmd, payload = session:result()
             if cmd == mspMsgs.CMD.CALCULATE_SIMPLIFIED_PID then
                 previewValues = mspMsgs.decodeSimplifiedPidPreview(payload)
@@ -196,12 +207,14 @@ function M.event(event, touchState, state, session, nowMs, armed)
     for i, s in ipairs(SLIDERS) do
         local y = ROW_TOP + (i - 1) * ROW_HEIGHT
         local isFocused = (focusedIndex == i)
-        lcd.drawText(LABEL_X, y, s.label, isFocused and COLOR_YELLOW or COLOR_WHITE)
+        local cardH = ROW_HEIGHT - 2
+        local textY = ui.textY(y, cardH)
+        ui.row(LABEL_X, y, PREVIEW_X - 8, cardH, s.label, nil, isFocused)
         local value = values[s.key]
         local pct = (value - SLIDER_MIN) / (SLIDER_MAX - SLIDER_MIN)
-        lcd.drawRectangle(SLIDER_X, y, SLIDER_W, SLIDER_H, isFocused and COLOR_YELLOW or COLOR_WHITE)
-        lcd.drawFilledRectangle(SLIDER_X, y, math.floor(SLIDER_W * pct), SLIDER_H, armed and COLOR_GREY or COLOR_BLUE)
-        lcd.drawText(VALUE_X, y, tostring(value), isFocused and COLOR_YELLOW or COLOR_WHITE)
+        lcd.drawRectangle(SLIDER_X, y + 3, SLIDER_W, cardH - 6, isFocused and COLOR_YELLOW or ui.DIM)
+        lcd.drawFilledRectangle(SLIDER_X, y + 3, math.floor(SLIDER_W * pct), cardH - 6, armed and COLOR_GREY or COLOR_BLUE)
+        lcd.drawText(VALUE_X, textY, tostring(value), isFocused and COLOR_YELLOW or COLOR_WHITE)
 
         if not armed and touchState then
             local tx, ty = touchState.x, touchState.y
@@ -214,12 +227,13 @@ function M.event(event, touchState, state, session, nowMs, armed)
         end
     end
 
+    ui.card(PREVIEW_X - 2, ROW_TOP, LCD_W - PREVIEW_X - 2, 4 * ROW_HEIGHT - 2)
     for c, header in ipairs(PREVIEW_COL_HEADERS) do
-        lcd.drawText(PREVIEW_COL_X[c], PREVIEW_HEADER_Y, header, COLOR_GREY)
+        lcd.drawText(PREVIEW_COL_X[c], ui.textY(PREVIEW_HEADER_Y, ROW_HEIGHT), header, COLOR_GREY)
     end
     for r, axisLabel in ipairs(PREVIEW_AXIS_LABELS) do
-        local y = PREVIEW_ROW_Y[r]
-        lcd.drawText(PREVIEW_AXIS_X, y, axisLabel, COLOR_WHITE)
+        local y = ui.textY(PREVIEW_ROW_Y[r], ROW_HEIGHT)
+        lcd.drawText(PREVIEW_AXIS_X + 6, y, axisLabel, COLOR_WHITE)
         if previewValues then
             local axis = previewValues[PREVIEW_AXIS_KEYS[r]]
             lcd.drawText(PREVIEW_COL_X[1], y, tostring(axis.p), COLOR_WHITE)

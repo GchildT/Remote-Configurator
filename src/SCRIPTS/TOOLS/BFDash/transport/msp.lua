@@ -77,6 +77,7 @@ function Session:request(cmd, payload)
     end
     self.outgoing = mspChunk.buildRequestChunks(cmd, payload)
     self.assembler = mspChunk.newAssembler()
+    self.cmd = cmd
     self.startedAtMs = nil
     self.state = "pending"
 end
@@ -138,6 +139,12 @@ function Session:feed(data)
     end
     if complete then
         local cmd, payload, isError = self.assembler:result()
+        if cmd ~= self.cmd then
+            -- A late answer to a request that has since been dropped (e.g. by
+            -- leaving a screen): ignore it and keep waiting for ours.
+            self.assembler = mspChunk.newAssembler()
+            return
+        end
         self.resultCmd, self.resultPayload, self.resultIsError = cmd, payload, isError
         self.state = isError and "error" or "done"
     end

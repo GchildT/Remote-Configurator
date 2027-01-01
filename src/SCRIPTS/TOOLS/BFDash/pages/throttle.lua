@@ -1,3 +1,4 @@
+local ui = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/ui.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/ui.lua")
 local mspMsgs = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/mspMsgs.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/mspMsgs.lua")
 local mspBuffer = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/transport/mspBuffer.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/transport/mspBuffer.lua")
 
@@ -35,9 +36,10 @@ local ROWS = {
 -- profile row (which end at y=64) for visual breathing room, and must
 -- finish above the footer at y=232. 7 rows * 20px = 140px span y=86..226.
 local ROW_TOP = 86
-local ROW_H = 20
+-- Rows stretch to fill the screen (480x320 and 480x272), above the status line.
+local K = (LCD_H - 114) / 144
+local ROW_H = math.floor(20 * K)
 local LABEL_X = 4
-local VALUE_X = 320
 
 local phase = "idle"
 local focusedIndex = nil -- index into ROWS of the currently jog-dial-editable field, or nil
@@ -109,9 +111,7 @@ function M.event(event, touchState, state, session, nowMs, armed)
     for i, r in ipairs(ROWS) do
         local y = ROW_TOP + (i - 1) * ROW_H
         local isFocused = (focusedIndex == i)
-        local color = isFocused and COLOR_YELLOW or COLOR_WHITE
-        lcd.drawText(LABEL_X, y, r.label, color)
-        lcd.drawText(VALUE_X, y, tostring(values[r.key]), color)
+        ui.row(LABEL_X, y, LCD_W - 2 * LABEL_X, ROW_H - 2, r.label, tostring(values[r.key]), isFocused)
 
         if not armed and touchState then
             local tx, ty = touchState.x, touchState.y

@@ -89,6 +89,15 @@ function M.create()
     calcWhich = nil
 end
 
+-- Forgets any pending multiplier recalculation (Undo, or leaving the screen
+-- without saving) so it can't re-apply edits that were just discarded.
+function M.cancelCalc()
+    gyroMultDirty = false
+    dtermMultDirty = false
+    calcPhase = "idle"
+    calcWhich = nil
+end
+
 function M.update(state, armed)
     if phase == "idle" and state:get(M.PAGE_KEY) == nil then
         phase = "loadingFilterConfig"
@@ -270,7 +279,11 @@ end
 function M.pumpMultiplierCalc(session, state, values, nowMs)
     if calcPhase == "pending" then
         local status = session:poll(nowMs)
-        if status == "done" then
+        if status == "idle" then
+            -- Leaving the screen dropped our request; ask again.
+            if calcWhich == "gyro" then gyroMultDirty = true else dtermMultDirty = true end
+            calcPhase, calcWhich = "idle", nil
+        elseif status == "done" then
             local cmd, payload = session:result()
             if calcWhich == "gyro" and cmd == mspMsgs.CMD.CALCULATE_SIMPLIFIED_GYRO then
                 local r = decodeCalcResponse(payload)

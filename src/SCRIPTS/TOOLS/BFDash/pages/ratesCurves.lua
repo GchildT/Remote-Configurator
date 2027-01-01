@@ -1,3 +1,4 @@
+local ui = loadScript and assert(loadScript("/SCRIPTS/TOOLS/BFDash/ui.lua"))() or dofile("src/SCRIPTS/TOOLS/BFDash/ui.lua")
 -- Explicit RGB colors rather than named constants -- see main.lua's note.
 local COLOR_WHITE = lcd.RGB(255, 255, 255)
 local COLOR_YELLOW = lcd.RGB(255, 210, 0)
@@ -146,9 +147,11 @@ end
 -- the column, since this screen is far narrower).
 --------------------------------------------------------------------------------
 local CONTENT_TOP = 86
-local GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H = 6, CONTENT_TOP, 228, 140
+-- Rows stretch to fill the screen (480x320 and 480x272), above the status line.
+local K = (LCD_H - 114) / 144
+local GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H = 6, CONTENT_TOP, 228, LCD_H - 114
 local COL_R_X, COL_R_W = 246, 228
-local ROW_H = 22
+local ROW_H = math.floor(22 * K)
 
 local focusedKey = nil -- "throttleLimitType" | raw field key | nil
 
@@ -173,7 +176,8 @@ function M.beginSave(session, state)
 end
 
 local function drawGraph(values)
-    lcd.drawRectangle(GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, COLOR_GREY)
+    lcd.drawFilledRectangle(GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, ui.PANEL)
+    lcd.drawRectangle(GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, ui.ACCENT)
     local cx, cy = GRAPH_X + GRAPH_W / 2, GRAPH_Y + GRAPH_H / 2
     lcd.drawLine(GRAPH_X + 1, cy, GRAPH_X + GRAPH_W - 1, cy, SOLID, COLOR_GREY)
     lcd.drawLine(cx, GRAPH_Y + 1, cx, GRAPH_Y + GRAPH_H - 1, SOLID, COLOR_GREY)
@@ -220,14 +224,13 @@ end
 local function drawField(x, w, y, key, values)
     local spec = FIELD_SPECS[key]
     local isFocused = (focusedKey == key)
-    local color = isFocused and COLOR_YELLOW or COLOR_WHITE
     local valueText
     if key == "thrMid8" or key == "thrExpo8" or key == "hoverPoint" then
         valueText = string.format("%.2f", values[key] / 100)
     else
         valueText = tostring(values[key])
     end
-    lcd.drawText(x, y, spec.label .. ": " .. valueText, color)
+    ui.row(x, y, w, ROW_H - 3, spec.label, valueText, isFocused)
     return isFocused
 end
 
@@ -261,7 +264,7 @@ function M.event(event, touchState, state, session, nowMs, armed)
     -- Throttle Limit Type + %
     do
         local isFocused = (focusedKey == "throttleLimitType")
-        lcd.drawText(COL_R_X, y, "Throttle Limit: " .. (THROTTLE_LIMIT_TYPE_NAMES[values.throttleLimitType] or "?"), isFocused and COLOR_YELLOW or COLOR_WHITE)
+        ui.row(COL_R_X, y, COL_R_W, ROW_H - 3, "Throttle Limit", THROTTLE_LIMIT_TYPE_NAMES[values.throttleLimitType] or "?", isFocused)
         if not armed and touchState and touchState.x >= COL_R_X and touchState.x < COL_R_X + COL_R_W and touchState.y >= y and touchState.y < y + ROW_H then
             focusedKey = isFocused and nil or "throttleLimitType"
         end
@@ -276,7 +279,7 @@ function M.event(event, touchState, state, session, nowMs, armed)
             -- supported version), so it's worth being specific about why.
             -- 1.47 confirmed against betaflight-configurator's MSPHelper.js
             -- -- see ratesShared.lua's own hoverPoint comment.
-            lcd.drawText(COL_R_X, y, "Hover Point: N/A (needs API 1.47+)", COLOR_GREY)
+            ui.row(COL_R_X, y, COL_R_W, ROW_H - 3, "Hover Point", "needs API 1.47+")
         else
             local isFocused = drawField(COL_R_X, COL_R_W, y, key, values)
             if not armed and touchState and touchState.x >= COL_R_X and touchState.x < COL_R_X + COL_R_W and touchState.y >= y and touchState.y < y + ROW_H then

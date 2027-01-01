@@ -46,12 +46,14 @@ local YAW_ROW = { { key = "yawLowpassHz", label = "Yaw Lowpass Cutoff [Hz]" } }
 -- 128px, span y=86..214. (Same row/spacer sizes as globalFilters.lua for a
 -- consistent look between the two Filters tabs.)
 local CONTENT_TOP = 86
-local SLIDER_ROW_H = 20
-local SPACER_H = 6
-local ROW_H = 17
-local COL_X, COL_W = 6, 468
-local SLIDER_X, SLIDER_W, SLIDER_H = 220, 180, 18
-local VALUE_X = 410
+-- Rows stretch to fill the screen (480x320 and 480x272), above the status line.
+local K = (LCD_H - 114) / 144
+local SLIDER_ROW_H = math.floor(20 * K)
+local SPACER_H = math.floor(6 * K)
+local ROW_H = math.floor(17 * K)
+local COL_X, COL_W = 4, 476
+local SLIDER_X, SLIDER_W = 240, 170
+local VALUE_X = 422
 
 local focusedKey = nil -- raw field key | "mode:dtermLpf1" | "mult:dterm" | nil
 
@@ -74,8 +76,7 @@ end
 
 local function drawField(x, w, y, field, values, touchState, armed)
     local isFocused = (focusedKey == field.key)
-    local color = isFocused and COLOR_YELLOW or COLOR_WHITE
-    lcd.drawText(x, y, field.label .. ": " .. fieldValueText(field.key, values), color)
+    ui.row(x, y, w - 4, ROW_H - 2, field.label, fieldValueText(field.key, values), isFocused)
     if not armed and ui.rowTapped(touchState, x, x + w, y, ROW_H) then
         focusedKey = isFocused and nil or field.key
     end
@@ -98,15 +99,15 @@ end
 local function drawMultiplierSlider(x, w, y, values, touchState, armed, state)
     local isFocused = (focusedKey == "mult:dterm")
     local color = isFocused and COLOR_YELLOW or COLOR_WHITE
-    lcd.drawText(x, y, "D Term Filter Multiplier", color)
-    ui.drawSliderBar(SLIDER_X, y, SLIDER_W, SLIDER_H, values.dtermFilterMultiplier, shared.MULT_MIN, shared.MULT_MAX,
+    ui.row(x, y, w - 4, SLIDER_ROW_H - 2, "D Term Filter Multiplier", nil, isFocused)
+    ui.drawSliderBar(SLIDER_X, y + 4, SLIDER_W, SLIDER_ROW_H - 10, values.dtermFilterMultiplier, shared.MULT_MIN, shared.MULT_MAX,
         color, isFocused and COLOR_YELLOW or COLOR_BLUE)
-    lcd.drawText(VALUE_X, y, string.format("%.2f", values.dtermFilterMultiplier / 100), color)
+    lcd.drawText(VALUE_X, ui.textY(y, SLIDER_ROW_H - 2), string.format("%.2f", values.dtermFilterMultiplier / 100), color)
 
     if armed then
         return
     end
-    local dragValue = ui.sliderTouchValue(touchState, SLIDER_X, SLIDER_W, y, SLIDER_H, shared.MULT_MIN, shared.MULT_MAX)
+    local dragValue = ui.sliderTouchValue(touchState, SLIDER_X, SLIDER_W, y, SLIDER_ROW_H, shared.MULT_MIN, shared.MULT_MAX)
     if dragValue then
         focusedKey = "mult:dterm"
         shared.setMultiplier("dterm", state, dragValue)
@@ -120,7 +121,7 @@ local function drawDtermLpf1(x, w, y, values, touchState, armed)
     local modeFocusKey = "mode:dtermLpf1"
     local modeFocused = (focusedKey == modeFocusKey)
     local halfW = w / 2
-    lcd.drawText(x, y, "D Term LP1 Mode: " .. (dynamic and "DYNAMIC" or "STATIC"), modeFocused and COLOR_YELLOW or COLOR_WHITE)
+    ui.row(x, y, halfW - 4, ROW_H - 2, "D Term LP1 Mode", dynamic and "DYNAMIC" or "STATIC", modeFocused)
     if not armed and ui.rowTapped(touchState, x, x + halfW, y, ROW_H) then
         focusedKey = modeFocused and nil or modeFocusKey
     end

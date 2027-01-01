@@ -24,7 +24,9 @@ local pidsPage, ratesPage, ratesCurvesPage, globalFiltersPage, profileFiltersPag
 local CRSF_FRAMETYPE_MSP_RESP
 local REQUEST_TIMEOUT_MS
 local MIN_API_MAJOR, MIN_API_MINOR
-local pages, pageNames, pageKeys, pageByKey, SET_CMD_BY_KEY, PAGE_LABEL_BY_KEY, PROFILE_TYPE_PAGE_KEYS, RATES_TAB_INDEX, RATE_CURVES_TAB_INDEX
+local pageKeys, pageByKey, SET_CMD_BY_KEY, PAGE_LABEL_BY_KEY, PROFILE_TYPE_PAGE_KEYS, SCREENS, TILES
+local filtersShared, droneView, drone
+local nextAttitudeMs = 0
 local app
 
 local setupOk, setupErr = pcall(function()
@@ -51,7 +53,9 @@ local setupOk, setupErr = pcall(function()
     -- would silently create two separate, un-synchronized copies. Load each
     -- exactly once (same pattern as mspMsgs/stateMod/safety/msp above) and
     -- inject that one instance into both of that pair's tabs.
-    local filtersShared = include("pages/filtersShared.lua")
+    filtersShared = include("pages/filtersShared.lua")
+    droneView = include("droneView.lua")
+    drone = droneView.new()
     globalFiltersPage.init(filtersShared)
     profileFiltersPage.init(filtersShared)
 
@@ -76,25 +80,32 @@ local setupOk, setupErr = pcall(function()
     -- through API 1.48 (Betaflight 2026.6.1).
     MIN_API_MAJOR, MIN_API_MINOR = 1, 44
 
-    -- Rates/Curves and Global/Profile Filters are two PAIRS of tabs that
-    -- each share ONE state key and one underlying MSP buffer -- see
-    -- pages/ratesShared.lua and pages/filtersShared.lua's header comments
-    -- for why: MSP_RC_TUNING (resp. MSP_FILTER_CONFIG) covers both tabs'
-    -- fields together in each pair, and giving each tab its own independent
-    -- copy would let one tab's save silently clobber the other's pending
-    -- edits. pageKeys/pageByKey are intentionally NOT parallel to pages/
-    -- pageNames here (5 state keys backing 7 tabs) -- nothing else in this
-    -- file assumes they're the same length.
-    pages = { pidsPage, ratesPage, ratesCurvesPage, globalFiltersPage, profileFiltersPage, vtxPage, throttlePage }
-    pageNames = { "PIDs", "Rates", "Curves", "Filt-G", "Filt-P", "VTX", "Motor" }
+    -- Rates/Curves and the two Filters pages each share ONE state key and one
+    -- underlying MSP buffer -- see pages/ratesShared.lua and
+    -- pages/filtersShared.lua's header comments. So there are 5 state keys
+    -- behind 7 pages, and each pair lives under one home-screen tile.
     pageKeys = { "pids", "rates", "filters", "vtx", "throttle" }
     pageByKey = { pids = pidsPage, rates = ratesPage, filters = globalFiltersPage, vtx = vtxPage, throttle = throttlePage }
-    -- Positions of ratesPage/ratesCurvesPage in `pages` above; the
-    -- rate-profile selector only shows on these two tabs (see
-    -- drawProfileRow/handleProfileTouch) since every other tab depends on
-    -- PID profile instead (or nothing at all, for VTX).
-    RATES_TAB_INDEX = 2
-    RATE_CURVES_TAB_INDEX = 3
+
+    -- One entry per home-screen tile. `profile` names which profile the
+    -- screen's settings belong to (nil for the global VTX settings).
+    SCREENS = {
+        pids = { title = "PIDs", profile = "pid", tabs = { { page = pidsPage } } },
+        rates = { title = "Rates", profile = "rate", tabs = { { label = "Rates", page = ratesPage }, { label = "Curves", page = ratesCurvesPage } } },
+        filters = { title = "Filters", profile = "pid", tabs = { { label = "Gyro", page = globalFiltersPage }, { label = "D Term", page = profileFiltersPage } } },
+        video = { title = "VTX", tabs = { { page = vtxPage } } },
+        motor = { title = "Motor", profile = "pid", tabs = { { page = throttlePage } } },
+        profiles = { title = "Profiles" },
+    }
+    -- Home-screen order, two per row.
+    TILES = {
+        { screen = "pids", sub = "how it holds" },
+        { screen = "rates", sub = "how it turns" },
+        { screen = "filters", sub = "noise and heat" },
+        { screen = "video", sub = "channel and power" },
+        { screen = "motor", sub = "throttle and idle" },
+        { screen = "profiles", sub = "switch setups" },
+    }
 
     -- Betaflight tracks PID profile and rate profile as two SEPARATE active
     -- indices (MSP_SELECT_SETTING's RATEPROFILE_MASK bit picks which one a
@@ -133,7 +144,10 @@ local setupOk, setupErr = pcall(function()
     }
 
     app = {
-        activeTab = 1,
+        view = "home", -- "home" or a SCREENS key
+        subTab = 1,
+        craftName = nil,
+        fcVersion = nil,
         -- connecting | connected | unsupported | unsupported_version | disconnected
         connection = "connecting",
         session = msp.new(REQUEST_TIMEOUT_MS),
@@ -149,36 +163,44 @@ end)
 --------------------------------------------------------------------------------
 -- Layout
 --
--- 480x272 screen. Regions are laid out so that no two distinct interactive
--- elements share any pixel, and a tap is additionally consumed by the first
--- handler that claims it (chrome before page content) as a second line of
--- defence:
+-- 480x272 screen. Home screen: title bar, status panel on the left, six tiles
+-- on the right. Every other screen:
 --
---   y   0.. 20  armed banner (non-interactive)
---   y  20.. 44  tab bar
---   y  44.. 64  profile-slot row
---   y  66..232  page content (pages own this band; see each page's constants)
---   y 232..272  footer (Save / Cancel / status)
+--   y   0.. 40  header: back button, title, Undo, Save (or ARMED banner)
+--   y  44.. 70  sub-page tabs and which profile is being edited
+--   y  72..232  page content (pages own this band; see each page's constants)
+--   y 232..272  status line
 --------------------------------------------------------------------------------
-local TAB_Y, TAB_H = 20, 24
-local PROFILE_Y = 44
-local PROFILE_ROW_H = 26
-local PROFILE_BOX_W = 34
-local PROFILE_BOX_GAP = 8
-local PROFILE_TEXT_Y_OFFSET = 6 -- vertically centers text in the taller PROFILE_ROW_H box
--- PID and rate profile selectors sit side by side on the one profile row
--- (rather than stacked on two rows) so every page keeps its existing content
--- band starting at y=86 (or y=70 on pages that don't need the extra gap) --
--- see PROFILE_TYPE_PAGE_KEYS above for why they're two independent
--- selectors instead of one.
-local PID_LABEL_X = 4
-local PID_BOX_X0 = 46
-local RATE_LABEL_X = 226
-local RATE_BOX_X0 = 270
-local FOOTER_H = 40
+local HEADER_H = 40
+local BACK_W = 48
+local BTN_Y, BTN_H = 4, 32
+local BTN_UNDO_X, BTN_UNDO_W = 286, 90
+local BTN_SAVE_X, BTN_SAVE_W = 382, 94
+local SUB_Y, SUB_H, SUB_W = 44, 26, 100
+local FOOTER_H = 24
 local FOOTER_Y = LCD_H - FOOTER_H
-local BTN_SAVE_X, BTN_SAVE_W = 0, 100
-local BTN_CANCEL_X, BTN_CANCEL_W = 110, 100
+
+local PANEL_X, PANEL_W = 4, 164
+local TILE_X, TILE_W, TILE_GAP = 174, 149, 5
+local TILE_Y = 32
+local TILE_H = math.floor((FOOTER_Y - TILE_Y - 4 - 2 * TILE_GAP) / 3)
+-- The drone gets whatever the panel's text block (bottom 88px) leaves.
+local PANEL_H = 3 * TILE_H + 2 * TILE_GAP
+local DRONE_H = PANEL_H - 88
+local DRONE_CX, DRONE_CY = PANEL_X + math.floor(PANEL_W / 2), TILE_Y + math.floor(DRONE_H / 2)
+local DRONE_SCALE = math.min(34, math.floor(DRONE_H / 4))
+
+-- Profiles screen: two rows of four large buttons.
+local SLOT_X, SLOT_W, SLOT_STEP = 8, 110, 118
+local SLOT_H = math.floor((LCD_H - 140) / 2)
+local PID_SLOT_Y = 74
+local RATE_SLOT_Y = PID_SLOT_Y + SLOT_H + 36
+
+local COLOR_PANEL = lcd.RGB(26, 32, 44)
+local COLOR_DIM = lcd.RGB(160, 170, 185)
+local COLOR_ACCENT = lcd.RGB(40, 170, 220)
+local FONT_SMALL = SMLSIZE or 0
+local FONT_BOLD = BOLD or 0
 
 -- Profile-switch confirmation overlay: a profile tap doesn't switch anything
 -- by itself any more (see handleProfileTouch/handleProfileConfirmTouch
@@ -191,7 +213,7 @@ local BTN_CANCEL_X, BTN_CANCEL_W = 110, 100
 -- row below -- an earlier version packed these close enough that the
 -- "Switch"/"Cancel" buttons visibly overlapped the second text line on real
 -- hardware (EdgeTX's default font renders taller than that spacing assumed).
-local CONFIRM_Y = PROFILE_Y + PROFILE_ROW_H + 6
+local CONFIRM_Y = math.floor((LCD_H - 130) / 2) -- centred; the box is 130 tall
 local CONFIRM_TITLE_Y = CONFIRM_Y + 14
 local CONFIRM_LINE1_Y = CONFIRM_Y + 38
 local CONFIRM_LINE2_Y = CONFIRM_Y + 58
@@ -224,6 +246,8 @@ local CONFIRM_NO_X, CONFIRM_NO_W = 280, 160
 -- via EdgeTX's own decoded sensor with getValue("FM") instead (see
 -- pumpArmStatus below), confirmed to return a Lua string for UNIT_TEXT
 -- sensors (radio/src/lua/api_general.cpp: luaGetValueAndPush).
+local lastReplyMs = nil
+
 local function pumpTelemetry(nowMs)
     while true do
         local command, packet = crossfireTelemetryPop()
@@ -231,6 +255,7 @@ local function pumpTelemetry(nowMs)
             break
         end
         if command == CRSF_FRAMETYPE_MSP_RESP then
+            lastReplyMs = nowMs
             app.session:feed(msp.responseTableToChunkString(packet))
         end
     end
@@ -288,12 +313,51 @@ local nextConnectAttemptMs = 0
 -- staleness timeout, which debounces brief dropouts on its own, so this only
 -- needs to guard against acting on one bad tick -- kept short so swapping
 -- FCs feels responsive.
-local DISCONNECT_STALE_MS = 1500
+-- MSP replies share the return link with flight-mode frames and can crowd them
+-- out for a while, so a reply counts as proof of life too.
+local DISCONNECT_STALE_MS = 4000
 local staleSinceMs = nil
 
 local function checkConnection()
     connectFlow = "variant"
     app.session:request(mspMsgs.CMD.FC_VARIANT, "")
+end
+
+-- Extra reads for the home screen once the FC is known to be usable.
+-- Replies verified against Betaflight 4.5.1 and 2026.6.1 src/main/msp/msp.c:
+-- FC_VERSION's first 3 bytes are major/minor/patch (year-2000/month/patch on
+-- calendar releases), NAME is the craft name as raw text, and STATUS_EX holds
+-- the active PID profile at byte 10 and rate profile at byte 14 (0-based).
+local INFO_STEPS = { mspMsgs and mspMsgs.CMD.FC_VERSION, mspMsgs and mspMsgs.CMD.NAME, mspMsgs and mspMsgs.CMD.STATUS_EX }
+local infoIndex = 0
+
+local function startInfoStep(i)
+    infoIndex = i
+    if INFO_STEPS[i] then
+        connectFlow = "info"
+        app.session:request(INFO_STEPS[i], "")
+    else
+        connectFlow = "done"
+        app.connection = "connected"
+    end
+end
+
+local function applyInfo(cmd, payload)
+    if cmd == mspMsgs.CMD.FC_VERSION and #payload >= 3 then
+        local major, minor, patch = mspMsgs.decodeFcVersion(payload)
+        if major >= 25 then
+            major = 2000 + major
+        end
+        app.fcVersion = major .. "." .. minor .. "." .. patch
+    elseif cmd == mspMsgs.CMD.NAME then
+        local name = string.gsub(payload, "%z", "")
+        if name ~= "" then
+            app.craftName = string.sub(name, 1, 16)
+        end
+    elseif cmd == mspMsgs.CMD.STATUS_EX and #payload >= 15 then
+        app.pidProfileSlot = string.byte(payload, 11) + 1
+        app.rateProfileSlot = string.byte(payload, 15) + 1
+    end
 end
 
 local function onConnectionResponse(cmd, payload)
@@ -314,12 +378,16 @@ local function onConnectionResponse(cmd, payload)
             local mspProtocolVersion, apiMajor, apiMinor = mspMsgs.decodeApiVersion(payload)
             apiVersionText = tostring(apiMajor or "?") .. "." .. tostring(apiMinor or "?")
             if apiMajor == MIN_API_MAJOR and apiMinor >= MIN_API_MINOR then
-                connectFlow = "done"
-                app.connection = "connected"
+                startInfoStep(1)
             else
                 app.connection = "unsupported_version"
             end
         end
+    elseif connectFlow == "info" then
+        if cmd == INFO_STEPS[infoIndex] then
+            applyInfo(cmd, payload)
+        end
+        startInfoStep(infoIndex + 1)
     end
 end
 
@@ -330,8 +398,14 @@ local function pumpConnection(nowMs)
         onConnectionResponse(cmd, payload)
     elseif status == "timeout" or status == "error" then
         app.session:reset()
-        app.connection = "disconnected"
-        nextConnectAttemptMs = nowMs + RECONNECT_INTERVAL_MS
+        if connectFlow == "info" then
+            -- The home screen's details are nice to have, never a reason to
+            -- refuse the connection: skip whatever this FC won't answer.
+            startInfoStep(infoIndex + 1)
+        else
+            app.connection = "disconnected"
+            nextConnectAttemptMs = nowMs + RECONNECT_INTERVAL_MS
+        end
     end
 end
 
@@ -385,6 +459,9 @@ local pendingSlot = nil
 -- edits, and Save must commit it too. See runBody's footer text and
 -- handleFooterTouch's Save-tap gate below.
 local profileSwitchPending = false
+
+-- "Leave without saving?" prompt, opened by the back button on unsaved edits.
+local leaveFlow = "idle" -- idle | confirming
 
 local saveFlow = "idle" -- idle | confirming | sending | waitSet | eeprom
 local saveQueue = nil
@@ -521,78 +598,51 @@ local function drawFooter(armed, nowMs)
     if armed then
         return
     end
-    lcd.drawFilledRectangle(BTN_SAVE_X, FOOTER_Y, BTN_SAVE_W, FOOTER_H, COLOR_GREEN)
-    lcd.drawText(BTN_SAVE_X + 10, FOOTER_Y + 12, "Save", COLOR_WHITE)
-    lcd.drawFilledRectangle(BTN_CANCEL_X, FOOTER_Y, BTN_CANCEL_W, FOOTER_H, COLOR_GREY)
-    lcd.drawText(BTN_CANCEL_X + 10, FOOTER_Y + 12, "Cancel", COLOR_WHITE)
-
+    local y = FOOTER_Y + 3
     if saveError then
-        lcd.drawText(220, FOOTER_Y + 12, saveError, COLOR_RED)
+        lcd.drawText(10, y, saveError, COLOR_RED)
     elseif saveFlow ~= "idle" and saveFlow ~= "confirming" then
         -- "confirming" deliberately excluded: nothing has been sent to the FC
-        -- yet at that point (see drawSaveConfirm/handleSaveConfirmTouch), so
-        -- "Saving..." here would be inaccurate while that overlay is up.
-        lcd.drawText(220, FOOTER_Y + 12, "Saving...", COLOR_WHITE)
-    elseif app.state:isAnyDirty() and profileSwitchPending then
-        lcd.drawText(220, FOOTER_Y + 12, "* unsaved changes + profile switch", COLOR_ORANGE)
+        -- yet at that point (see drawSaveConfirm/handleSaveConfirmTouch).
+        lcd.drawText(10, y, "Saving...", COLOR_WHITE)
     elseif app.state:isAnyDirty() then
-        lcd.drawText(220, FOOTER_Y + 12, "* unsaved changes", COLOR_WHITE)
+        lcd.drawText(10, y, "* unsaved changes", COLOR_WHITE)
     elseif profileSwitchPending then
-        lcd.drawText(220, FOOTER_Y + 12, "Profile switched -- Save to keep", COLOR_ORANGE)
+        local text = "Profile switched -- Save to keep"
+        if app.view == "home" then
+            text = "Profile switched -- open Profiles to save"
+        end
+        lcd.drawText(10, y, text, COLOR_ORANGE)
     elseif saveConfirmedUntilMs ~= nil and nowMs < saveConfirmedUntilMs then
-        lcd.drawText(220, FOOTER_Y + 12, "Saved!", COLOR_GREEN)
+        lcd.drawText(10, y, "Saved!", COLOR_GREEN)
+    elseif app.view == "video" then
+        lcd.drawText(10, y, "Tap a channel or power, then Save", COLOR_GREY)
+    elseif app.view == "profiles" then
+        lcd.drawText(10, y, "Tap a number to switch profile", COLOR_GREY)
+    elseif app.view == "home" and app.linkDropped then
+        lcd.drawText(10, y, "The link dropped, so BFDash reconnected", COLOR_ORANGE)
+    elseif app.view == "home" then
+        lcd.drawText(10, y, "Tap the drone to point it away from you", COLOR_GREY)
     else
-        -- Nothing else to report in this space -- use it to teach the one
-        -- thing that's otherwise undiscoverable: editing is tap-row-then-
-        -- turn-the-dial, not direct touch entry. Every page uses the same
-        -- mechanism, so one hint here covers all of them instead of
-        -- repeating it per page. Low-priority grey so it never competes with
-        -- an actual status message above.
-        lcd.drawText(220, FOOTER_Y + 12, "Tap a row, turn the dial to edit", COLOR_GREY)
+        -- Editing is tap-row-then-turn-the-dial, which nothing else explains.
+        lcd.drawText(10, y, "Tap a row, turn the dial to edit", COLOR_GREY)
     end
 end
 
-local function handleFooterTouch(touchState, armed)
-    if armed then
-        return
+-- Reverts every staged edit, plus the page-local work derived from them.
+local function discardEdits()
+    for _, key in ipairs(pageKeys) do
+        app.state:reload(key)
     end
-    -- Claim the whole footer strip: nothing else is allowed to act on a tap
-    -- that lands here, even if this particular tap hits no button.
-    if not tapInRect(touchState, 0, FOOTER_Y, LCD_W, FOOTER_H) then
-        return
-    end
-    tapConsumed = true
-    local tx = touchState.x
-    if tx >= BTN_SAVE_X and tx < BTN_SAVE_X + BTN_SAVE_W then
-        -- Don't start a save on top of an in-flight page load: the msp session
-        -- handles one request at a time and request() throws while pending.
-        -- Writing to the FC and committing to EEPROM is irreversible from
-        -- this tool once it happens, so a tap here only opens the confirm
-        -- overlay (handleSaveConfirmTouch/drawSaveConfirm below) -- the
-        -- actual beginSaveFlow() only runs once that's confirmed.
-        if saveFlow == "idle" and profileFlow == "idle"
-            and not app.session:isPending() and (app.state:isAnyDirty() or profileSwitchPending) then
-            saveFlow = "confirming"
-        end
-    elseif tx >= BTN_CANCEL_X and tx < BTN_CANCEL_X + BTN_CANCEL_W then
-        if saveFlow == "idle" and profileFlow == "idle" then
-            for _, key in ipairs(pageKeys) do
-                app.state:reload(key)
-            end
-            saveError = nil
-        end
-    end
+    filtersShared.cancelCalc()
+    pidsPage.refreshPreview()
+    saveError = nil
 end
 
--- Profile selectors: two independent rows of three tappable "1"/"2"/"3"
--- boxes side by side on the one profile strip -- PID profile on the left,
--- rate profile on the right (see PROFILE_TYPE_PAGE_KEYS above for why these
--- are separate). Switching either issues ONE MSP_SELECT_SETTING request
--- (not two), then invalidates only the cached page keys that actually
--- depend on that profile type, so switching rate profile doesn't force a
--- pointless PIDs/Filters/Motor reload and vice versa.
--- (profileFlow / pendingProfileType / pendingSlot are declared above, next
--- to the save-flow state.)
+-- Switching a profile issues ONE MSP_SELECT_SETTING request, then invalidates
+-- only the cached page keys that depend on that profile type (see
+-- PROFILE_TYPE_PAGE_KEYS above). profileFlow / pendingProfileType /
+-- pendingSlot are declared above, next to the save-flow state.
 
 local function reloadPageKey(key)
     if key == "pids" then
@@ -634,90 +684,45 @@ end
 -- are both 4, not 3.
 local PROFILE_SLOT_COUNT = 4
 
-local function drawProfileSelector(labelX, boxX0, label, activeSlot, armed)
-    lcd.drawText(labelX, PROFILE_Y + PROFILE_TEXT_Y_OFFSET, label, COLOR_WHITE)
+local function drawSlotRow(label, y, activeSlot, armed)
+    lcd.drawText(SLOT_X, y - 22, label, COLOR_WHITE)
     for i = 1, PROFILE_SLOT_COUNT do
-        local x = boxX0 + (i - 1) * (PROFILE_BOX_W + PROFILE_BOX_GAP)
-        local isActive = (i == activeSlot)
-        local fill = COLOR_GREY
-        if isActive then
+        local x = SLOT_X + (i - 1) * SLOT_STEP
+        local fill = COLOR_PANEL
+        if i == activeSlot then
             fill = profileSwitchPending and COLOR_ORANGE or COLOR_BLUE
         end
-        lcd.drawFilledRectangle(x, PROFILE_Y, PROFILE_BOX_W, PROFILE_ROW_H, fill)
-        lcd.drawText(x + PROFILE_BOX_W / 2 - 4, PROFILE_Y + PROFILE_TEXT_Y_OFFSET, tostring(i), COLOR_WHITE)
+        lcd.drawFilledRectangle(x, y, SLOT_W, SLOT_H, fill)
+        lcd.drawFilledRectangle(x, y, 4, SLOT_H, armed and COLOR_GREY or COLOR_ACCENT)
+        lcd.drawText(x + SLOT_W / 2 - 4, y + math.floor(SLOT_H / 2) - 9, tostring(i), COLOR_WHITE)
     end
 end
 
--- Rate profile only affects the Rates/Curves tabs (PIDs/Filters/Motor all
--- depend on PID profile instead -- see PROFILE_TYPE_PAGE_KEYS), so its
--- selector is only shown/tappable while one of those two tabs is active,
--- decluttering every other tab. PID's selector stays visible everywhere
--- since it's relevant on 4 of the 7 tabs.
-local function onRatesTab()
-    return app.activeTab == RATES_TAB_INDEX or app.activeTab == RATE_CURVES_TAB_INDEX
+local function drawProfilesScreen(armed)
+    drawSlotRow("PID profile", PID_SLOT_Y, app.pidProfileSlot, armed)
+    drawSlotRow("Rate profile", RATE_SLOT_Y, app.rateProfileSlot, armed)
 end
 
-local function drawProfileRow(armed)
-    if armed then
+-- A tap only opens the confirmation overlay: switching takes effect on the FC
+-- immediately, so it should never be the side effect of one stray tap.
+local function handleProfilesTouch(touchState, armed)
+    if armed or app.view ~= "profiles" or tapConsumed or not touchState then
         return
     end
-    drawProfileSelector(PID_LABEL_X, PID_BOX_X0, "PID:", app.pidProfileSlot, armed)
-    if onRatesTab() then
-        drawProfileSelector(RATE_LABEL_X, RATE_BOX_X0, "Rate:", app.rateProfileSlot, armed)
+    if saveFlow ~= "idle" or profileFlow ~= "idle" or app.session:isPending() or app.state:isAnyDirty() then
+        return
     end
-end
-
--- Returns which slot (1..PROFILE_SLOT_COUNT) a tap x-position hit within a
--- selector starting at boxX0, or nil if it missed every box.
-local function hitSlot(tx, boxX0)
     for i = 1, PROFILE_SLOT_COUNT do
-        local x = boxX0 + (i - 1) * (PROFILE_BOX_W + PROFILE_BOX_GAP)
-        if tx >= x and tx < x + PROFILE_BOX_W then
-            return i
+        local x = SLOT_X + (i - 1) * SLOT_STEP
+        if tapInRect(touchState, x, PID_SLOT_Y, SLOT_W, SLOT_H) and i ~= app.pidProfileSlot then
+            pendingProfileType, pendingSlot = "pid", i
+        elseif tapInRect(touchState, x, RATE_SLOT_Y, SLOT_W, SLOT_H) and i ~= app.rateProfileSlot then
+            pendingProfileType, pendingSlot = "rate", i
         end
-    end
-    return nil
-end
-
-local function handleProfileTouch(touchState, armed)
-    if armed then
-        return
-    end
-    -- Claim the whole profile strip before applying the guards below, so a tap
-    -- rejected by a guard is not then re-interpreted by the page underneath.
-    if not tapInRect(touchState, 0, PROFILE_Y, LCD_W, PROFILE_ROW_H) then
-        return
-    end
-    tapConsumed = true
-    if saveFlow ~= "idle" or profileFlow ~= "idle" then
-        return
-    end
-    if app.state:isAnyDirty() then
-        return -- avoid silently discarding unsaved edits when switching slots
-    end
-    if app.session:isPending() then
-        return -- avoid reentrant session:request() while a page's own load is in flight
-    end
-    -- Tapping a slot never switches anything by itself any more -- it only
-    -- opens the confirmation overlay below. Switching a profile takes effect
-    -- on the FC immediately (it's not a local preview), so a pilot flicking
-    -- through tabs/slots just to look around should never trigger that as a
-    -- side effect of one tap (see the UX review this came out of).
-    local tx = touchState.x
-    if tx < RATE_LABEL_X then
-        local slot = hitSlot(tx, PID_BOX_X0)
-        if slot and slot ~= app.pidProfileSlot then
-            pendingProfileType, pendingSlot = "pid", slot
+        if pendingSlot then
+            tapConsumed = true
             profileFlow = "confirming"
-        end
-    elseif onRatesTab() then
-        -- Rate's selector isn't even drawn on other tabs -- ignore a tap
-        -- landing in that screen region elsewhere rather than acting on a
-        -- control the user can't see.
-        local slot = hitSlot(tx, RATE_BOX_X0)
-        if slot and slot ~= app.rateProfileSlot then
-            pendingProfileType, pendingSlot = "rate", slot
-            profileFlow = "confirming"
+            return
         end
     end
 end
@@ -748,7 +753,7 @@ local function confirmOverlayTap(touchState)
 end
 
 local function drawConfirmOverlay(title, line1, line2, yesLabel, yesLabelX, noLabel, noLabelX)
-    lcd.drawFilledRectangle(20, CONFIRM_Y, LCD_W - 40, CONFIRM_H, COLOR_BLACK)
+    lcd.drawFilledRectangle(20, CONFIRM_Y, LCD_W - 40, CONFIRM_H, COLOR_PANEL)
     lcd.drawRectangle(20, CONFIRM_Y, LCD_W - 40, CONFIRM_H, COLOR_ORANGE)
     lcd.drawText(36, CONFIRM_TITLE_Y, title, COLOR_WHITE)
     lcd.drawText(36, CONFIRM_LINE1_Y, line1, COLOR_GREY)
@@ -860,7 +865,14 @@ local function resetToInitialState()
     app.arm = safety.new()
     app.pidProfileSlot = 1
     app.rateProfileSlot = 1
-    app.activeTab = 1
+    app.view = "home"
+    app.subTab = 1
+    app.craftName = nil
+    app.fcVersion = nil
+    drone = droneView.new()
+    nextAttitudeMs = 0
+    leaveFlow = "idle"
+    filtersShared.cancelCalc()
     clearAllCachedState()
 
     saveFlow = "idle"
@@ -880,39 +892,202 @@ local function resetToInitialState()
     checkConnection()
 end
 
-local function drawTabBar(armed)
-    for i, name in ipairs(pageNames) do
-        local w = math.floor(LCD_W / #pageNames)
-        local x = (i - 1) * w
-        if i == app.activeTab then
-            lcd.drawFilledRectangle(x, TAB_Y, w, TAB_H, COLOR_BLUE)
+-- Moves between screens. Any page request still in flight belongs to the page
+-- being left, so it is dropped; pages that never finished loading start over.
+local function navigate(view)
+    app.linkDropped = false
+    app.view = view
+    app.subTab = 1
+    saveError = nil
+    app.session:reset()
+    for _, key in ipairs(pageKeys) do
+        if app.state:get(key) == nil then
+            reloadPageKey(key)
         end
-        lcd.drawText(x + 8, TAB_Y + 4, name, COLOR_WHITE)
     end
 end
 
-local function handleTabTouch(touchState, armed)
-    if armed then
+local function tileRect(i)
+    local column = (i - 1) % 2
+    local row = math.floor((i - 1) / 2)
+    return TILE_X + column * (TILE_W + TILE_GAP), TILE_Y + row * (TILE_H + TILE_GAP), TILE_W, TILE_H
+end
+
+local function telemetryNumber(name)
+    local value = getValue(name)
+    if type(value) == "number" and value > 0 then
+        return value
+    end
+    return nil
+end
+
+-- Keeps the home screen's drone fed, one attitude request at a time. Only
+-- while disarmed: there is no reason to add link traffic in flight.
+local ATTITUDE_RETRY_MS = 500
+
+local function pumpAttitude(nowMs)
+    local status = app.session:poll(nowMs)
+    if status == "done" then
+        local cmd, payload = app.session:result()
+        if cmd == mspMsgs.CMD.ATTITUDE and #payload >= 6 then
+            drone:setAttitude(mspMsgs.decodeAttitude(payload))
+            nextAttitudeMs = nowMs + 100 -- leave the link some room
+        end
+    elseif status == "timeout" or status == "error" then
+        app.session:reset()
+        nextAttitudeMs = nowMs + ATTITUDE_RETRY_MS
+    end
+    if not app.arm:isArmed() and not app.session:isPending() and nowMs >= nextAttitudeMs then
+        app.session:request(mspMsgs.CMD.ATTITUDE, "")
+        app.session:poll(nowMs) -- send it this tick
+    end
+end
+
+local function drawHome(armed)
+    lcd.drawText(8, 5, "BFDash", COLOR_WHITE + FONT_BOLD)
+    local volts = telemetryNumber("RxBt")
+    if volts then
+        lcd.drawText(300, 5, string.format("%.1fV", volts), COLOR_DIM)
+    end
+    local link = telemetryNumber("RQly")
+    if link then
+        lcd.drawText(386, 5, "Link " .. math.floor(link) .. "%", COLOR_DIM)
+    end
+
+    lcd.drawFilledRectangle(PANEL_X, TILE_Y, PANEL_W, PANEL_H, COLOR_PANEL)
+    local x = PANEL_X + 8
+    drone:draw(DRONE_CX, DRONE_CY, DRONE_SCALE, COLOR_ACCENT, COLOR_ORANGE)
+    lcd.drawText(x, TILE_Y + DRONE_H, app.craftName or "Your drone", COLOR_WHITE + FONT_BOLD)
+    if app.fcVersion then
+        lcd.drawText(x, TILE_Y + DRONE_H + 22, "Betaflight " .. app.fcVersion, COLOR_DIM + FONT_SMALL)
+    end
+    lcd.drawText(x, TILE_Y + DRONE_H + 36, "PID profile " .. app.pidProfileSlot, COLOR_DIM + FONT_SMALL)
+    lcd.drawText(x, TILE_Y + DRONE_H + 50, "Rate profile " .. app.rateProfileSlot, COLOR_DIM + FONT_SMALL)
+    lcd.drawFilledRectangle(x, TILE_Y + DRONE_H + 67, 4, 16, armed and COLOR_RED or COLOR_GREEN)
+    lcd.drawText(x + 10, TILE_Y + DRONE_H + 66, armed and "ARMED, read only" or "Disarmed, ready", armed and COLOR_RED or COLOR_GREEN)
+
+    for i, tile in ipairs(TILES) do
+        local tx, ty, tw, th = tileRect(i)
+        lcd.drawFilledRectangle(tx, ty, tw, th, COLOR_PANEL)
+        lcd.drawFilledRectangle(tx, ty, 4, th, COLOR_ACCENT)
+        lcd.drawText(tx + 12, ty + math.floor(th / 2) - 21, SCREENS[tile.screen].title, COLOR_WHITE + FONT_BOLD)
+        lcd.drawText(tx + 12, ty + math.floor(th / 2) + 5, tile.sub, COLOR_DIM + FONT_SMALL)
+    end
+end
+
+local function handleHomeTouch(touchState)
+    if app.view ~= "home" then
         return
     end
-    -- Block tab switching while the profile-switch confirmation overlay is
-    -- open (or its MSP request is in flight): switching tabs out from under
-    -- an open "Switch to profile N now?" prompt would be confusing, and the
-    -- overlay isn't tab-specific anyway. Same reasoning for the save-confirm
-    -- overlay (saveFlow's "sending"/"waitSet"/"eeprom" states are left
-    -- switchable, as before -- only the confirmation itself is blocked).
-    if profileFlow ~= "idle" or saveFlow == "confirming" then
+    -- Tapping the drone takes the direction it faces now as "nose away".
+    if tapInRect(touchState, PANEL_X, TILE_Y, PANEL_W, DRONE_H) then
+        tapConsumed = true
+        drone:recentre()
         return
     end
-    local w = math.floor(LCD_W / #pageNames)
-    for i = 1, #pageNames do
-        local x = (i - 1) * w
-        if tapInRect(touchState, x, TAB_Y, w, TAB_H) then
+    for i, tile in ipairs(TILES) do
+        if tapInRect(touchState, tileRect(i)) then
             tapConsumed = true
-            app.activeTab = i
+            navigate(tile.screen)
             return
         end
     end
+end
+
+local function drawHeader(armed)
+    local screen = SCREENS[app.view]
+    lcd.drawFilledRectangle(0, 0, LCD_W, HEADER_H, COLOR_PANEL)
+    lcd.drawRectangle(4, BTN_Y, BACK_W - 8, BTN_H, COLOR_ACCENT)
+    lcd.drawText(18, BTN_Y + 6, "<", COLOR_WHITE + FONT_BOLD)
+    lcd.drawText(BACK_W + 8, 10, screen.title, COLOR_WHITE + FONT_BOLD)
+
+    if armed then
+        lcd.drawFilledRectangle(BTN_UNDO_X - 86, BTN_Y, LCD_W - BTN_UNDO_X + 82, BTN_H, COLOR_RED)
+        lcd.drawText(BTN_UNDO_X - 74, BTN_Y + 7, "ARMED -- read only", COLOR_WHITE)
+    else
+        local dirty = app.state:isAnyDirty()
+        lcd.drawFilledRectangle(BTN_UNDO_X, BTN_Y, BTN_UNDO_W, BTN_H, dirty and COLOR_GREY or COLOR_BLACK)
+        lcd.drawText(BTN_UNDO_X + 24, BTN_Y + 7, "Undo", dirty and COLOR_WHITE or COLOR_GREY)
+        local canSave = dirty or profileSwitchPending
+        lcd.drawFilledRectangle(BTN_SAVE_X, BTN_Y, BTN_SAVE_W, BTN_H, canSave and COLOR_GREEN or COLOR_BLACK)
+        lcd.drawText(BTN_SAVE_X + 26, BTN_Y + 7, "Save", canSave and COLOR_WHITE or COLOR_GREY)
+    end
+
+    if screen.tabs and #screen.tabs > 1 then
+        for i, tab in ipairs(screen.tabs) do
+            local x = 4 + (i - 1) * (SUB_W + 4)
+            lcd.drawFilledRectangle(x, SUB_Y, SUB_W, SUB_H, i == app.subTab and COLOR_BLUE or COLOR_PANEL)
+            lcd.drawText(x + 14, SUB_Y + 5, tab.label, COLOR_WHITE)
+        end
+    end
+    if screen.profile then
+        local slot = screen.profile == "pid" and app.pidProfileSlot or app.rateProfileSlot
+        local label = screen.profile == "pid" and "PID profile " or "Rate profile "
+        lcd.drawText(340, SUB_Y + 5, label .. slot, profileSwitchPending and COLOR_ORANGE or COLOR_DIM)
+    end
+end
+
+local function handleHeaderTouch(touchState, armed)
+    if app.view == "home" or leaveFlow ~= "idle" or profileFlow ~= "idle" or saveFlow == "confirming" then
+        return
+    end
+
+    if tapInRect(touchState, 0, 0, LCD_W, HEADER_H) then
+        tapConsumed = true
+        local tx = touchState.x
+        if saveFlow ~= "idle" then
+            return
+        end
+        if tx < BACK_W then
+            if app.state:isAnyDirty() then
+                leaveFlow = "confirming"
+            else
+                navigate("home")
+            end
+        elseif not armed and tx >= BTN_UNDO_X and tx < BTN_UNDO_X + BTN_UNDO_W then
+            discardEdits()
+        elseif not armed and tx >= BTN_SAVE_X and tx < BTN_SAVE_X + BTN_SAVE_W then
+            -- Only opens the confirm overlay: a write to the FC can't be
+            -- undone from this tool. Not while a page load is in flight, since
+            -- the msp session handles one request at a time.
+            if not app.session:isPending() and (app.state:isAnyDirty() or profileSwitchPending) then
+                saveFlow = "confirming"
+            end
+        end
+        return
+    end
+
+    local tabs = SCREENS[app.view].tabs
+    if tabs and #tabs > 1 then
+        for i = 1, #tabs do
+            if tapInRect(touchState, 4 + (i - 1) * (SUB_W + 4), SUB_Y, SUB_W, SUB_H) then
+                tapConsumed = true
+                app.subTab = i
+                return
+            end
+        end
+    end
+end
+
+local function handleLeaveTouch(touchState)
+    if leaveFlow ~= "confirming" then
+        return
+    end
+    local hit = confirmOverlayTap(touchState)
+    if hit == "yes" then
+        leaveFlow = "idle"
+    elseif hit == "no" then
+        leaveFlow = "idle"
+        discardEdits()
+        navigate("home")
+    end
+end
+
+local function drawLeaveConfirm()
+    drawConfirmOverlay("Leave without saving?",
+        "Your changes on this screen are not",
+        "on the drone yet.",
+        "Stay here", 40, "Leave", 56)
 end
 
 -- Returns (mainLine, detailLine): mainLine is always plain-English and
@@ -936,7 +1111,23 @@ end
 -- lives in runBody(); the global run() below pcalls it so a mid-frame error
 -- draws on screen instead of leaving a blank/frozen display. Remove once the
 -- script is confirmed running cleanly on real hardware.
+-- EdgeTX sends several events for ONE tap: finger down, finger up (reported at
+-- x=0,y=0 -- which is the back button) and then "tap". Acting on all of them
+-- sent the pilot home and on into whichever tile was under the same spot. Only
+-- finger down counts as a tap. A slide is passed on as a drag, for the filter
+-- sliders alone.
+local TOUCH_FIRST = EVT_TOUCH_FIRST or 0x2674
+local TOUCH_SLIDE = EVT_TOUCH_SLIDE or 0x2874
+
 local function runBody(event, touchState)
+    local drag = nil
+    if touchState and event == TOUCH_SLIDE then
+        drag = touchState
+        drag.drag = true
+    end
+    if event ~= TOUCH_FIRST then
+        touchState = nil
+    end
     local nowMs = getTime() * 10
     pumpTelemetry(nowMs)
     pumpArmStatus()
@@ -957,11 +1148,13 @@ local function runBody(event, touchState)
         -- first-start state so a different FC can be plugged in without
         -- restarting the script, rather than carrying over the old FC's
         -- cached settings, dirty edits, or in-flight save/profile flow.
-        if app.arm:isStale() then
+        local quiet = lastReplyMs == nil or nowMs - lastReplyMs >= 1500
+        if app.arm:isStale() and quiet then
             if staleSinceMs == nil then
                 staleSinceMs = nowMs
             elseif nowMs - staleSinceMs >= DISCONNECT_STALE_MS then
                 resetToInitialState()
+                app.linkDropped = true -- say why the screen changed
             end
         else
             staleSinceMs = nil
@@ -982,8 +1175,6 @@ local function runBody(event, touchState)
 
     local armed = app.arm:isArmed()
     if armed then
-        lcd.drawFilledRectangle(0, 0, LCD_W, 20, COLOR_RED)
-        lcd.drawText(10, 4, "ARMED -- read only", COLOR_WHITE)
         -- Neither confirmation overlay has sent its MSP request yet (that
         -- only happens once "Switch"/"Save" is actually tapped), so arming
         -- mid-overlay can just drop back to idle instead of needing its own
@@ -1000,35 +1191,50 @@ local function runBody(event, touchState)
     end
 
     -- Touch dispatch, highest priority first. Each handler claims the tap if it
-    -- lands in its region, so a single tap can never trigger two actions.
+    -- lands in its region, so a single tap can never trigger two actions. The
+    -- view is captured first: a tap that changes screens must not also reach
+    -- whatever is on the new one.
     tapConsumed = false
-    handleTabTouch(touchState, armed)
-    handleProfileTouch(touchState, armed)
     handleProfileConfirmTouch(touchState)
     handleSaveConfirmTouch(touchState)
-    handleFooterTouch(touchState, armed)
+    handleLeaveTouch(touchState)
+    handleHeaderTouch(touchState, armed)
+    handleProfilesTouch(touchState, armed)
+    handleHomeTouch(touchState)
 
-    drawTabBar(armed)
-    drawProfileRow(armed)
+    local view = app.view
+    if view == "home" then
+        pumpAttitude(nowMs)
+        drone:update(nowMs)
+        drawHome(armed)
+    else
+        drawHeader(armed)
+    end
 
     if profileFlow == "confirming" then
         -- Overlay is up; don't touch the page underneath at all this tick.
         drawProfileConfirm()
     elseif saveFlow == "confirming" then
         drawSaveConfirm()
+    elseif leaveFlow == "confirming" then
+        drawLeaveConfirm()
     elseif pumpSaveFlow(nowMs) then
         -- save in progress; skip page update/event this tick
     elseif pumpProfileFlow(nowMs) then
         -- profile-slot switch in progress; skip page update/event this tick
-    else
+    elseif view == "profiles" then
+        drawProfilesScreen(armed)
+    elseif view ~= "home" then
         -- The page only ever sees a tap the chrome did not already claim.
         -- NB: not `tapConsumed and nil or touchState` -- that idiom yields
         -- touchState in BOTH branches, since the true branch evaluates to nil.
         local pageTouch = touchState
         if tapConsumed then
             pageTouch = nil
+        elseif drag and view == "filters" then
+            pageTouch = drag
         end
-        local activePage = pages[app.activeTab]
+        local activePage = SCREENS[view].tabs[app.subTab].page
         activePage.update(app.state, armed)
         activePage.event(event, pageTouch, app.state, app.session, nowMs, armed)
     end
