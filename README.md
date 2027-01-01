@@ -2,24 +2,31 @@
 
 ## Screenshots
 
-Captured on a Jumper T15. These show the earlier tab-bar layout; the script now
-opens on a home screen with one tile per page (see below).
+Captured on a 480x320 color touchscreen radio.
 
-| Launch from the Tools menu | PIDs |
+| Home screen | The drone follows the real one |
 |---|---|
-| ![BFDash in the EdgeTX Tools menu](docs/screenshots/shot-01.png) | ![PIDs tab with simplified-tuning sliders and live P/I/D/Dm/FF preview](docs/screenshots/shot-02.png) |
+| ![Home screen with page tiles and status panel](docs/screenshots/home.png) | ![Home screen with the 3D drone turned and tilted](docs/screenshots/home-tilted.png) |
+
+| Launch from the Tools menu | Profiles |
+|---|---|
+| ![BFDash in the EdgeTX Tools menu](docs/screenshots/shot-01.png) | ![Profiles screen with PID and rate profile buttons](docs/screenshots/profiles.png) |
+
+| PIDs | Motor |
+|---|---|
+| ![Simplified-tuning sliders with live P/I/D preview](docs/screenshots/pids.png) | ![Motor settings](docs/screenshots/motor.png) |
 
 | Rates | Curves |
 |---|---|
-| ![Rates tab](docs/screenshots/shot-03.png) | ![Curves tab with live rate-curve graph and throttle settings](docs/screenshots/shot-04.png) |
+| ![Rates grid](docs/screenshots/rates.png) | ![Rate curve graph and throttle settings](docs/screenshots/curves.png) |
 
-| Filt-G (global filters) | Filt-P (profile filters) |
+| Filters: Gyro | Filters: D Term |
 |---|---|
-| ![Filt-G tab](docs/screenshots/shot-05.png) | ![Filt-P tab](docs/screenshots/shot-06.png) |
+| ![Gyro filter settings](docs/screenshots/filters-gyro.png) | ![D Term filter settings](docs/screenshots/filters-dterm.png) |
 
-| VTX | Motor |
-|---|---|
-| ![VTX tab](docs/screenshots/shot-07.png) | ![Motor tab](docs/screenshots/shot-08.png) |
+| VTX |
+|---|
+| ![Every band and channel on one screen](docs/screenshots/vtx.png) |
 
 An EdgeTX Tools LUA script for reading and writing Betaflight settings (PID
 simplified-tuning sliders, rate profiles, gyro/D-term filters, VTX config,
